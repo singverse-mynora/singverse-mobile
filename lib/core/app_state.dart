@@ -36,11 +36,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       performanceMode = preferences.getBool('performanceMode') ?? false;
     }
     nativeEnabled = listenPlayer;
-    updates = AppUpdates(
-      api: api,
-      preferences: preferences,
-      enabled: listenPlayer,
-    );
+    updates = AppUpdates(preferences: preferences, enabled: listenPlayer);
     if (listenPlayer) {
       _events = const EventChannel('singverse/playback-events')
           .receiveBroadcastStream()
@@ -232,7 +228,6 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       await preferences.setString('server-instance:$origin', instanceId);
       await refreshPersonal();
       if (automatic != null) await api.configure(origin);
-      updates.connect(origin);
       // Preserve existing session restoration until the user has made an
       // explicit choice with the new control. Turning it off requires a
       // manual login on the next launch, even if a cookie is still valid.
@@ -284,7 +279,6 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       if (origin != next) await command('stop');
       _loseSession();
       notifyListeners();
-      updates.disconnect();
       await api.configure(next);
       origin = next;
       instanceId = info['instanceId'] as String;
@@ -292,7 +286,6 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       await preferences.setString('server-instance:$origin', instanceId);
       mfaRequired = false;
       await refreshPersonal();
-      updates.connect(origin);
       try {
         await readSession();
       } on ApiFailure catch (e) {
@@ -371,7 +364,6 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         _invalidateArtwork();
         _artworkScope = scope;
       }
-      updates.connect(origin, connection: false);
       await refreshFavorites();
     } on ApiFailure {
       if (!_disposed && identity == artworkIdentity) _loseSession();
@@ -460,7 +452,6 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         await api.request('/api/v1/auth/logout', method: 'POST');
       }
     } finally {
-      updates.disconnect();
       await api.forget();
       _loseSession();
       accountName = '';

@@ -1,8 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import '../features/updates/update_page.dart';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -1083,24 +1081,6 @@ class SettingsPage extends StatelessWidget {
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => openAdmin(context, state),
                 ),
-                ListenableBuilder(
-                  listenable: state.updates,
-                  builder: (context, _) => ListTile(
-                    leading: badge(Icons.system_update_rounded, const [
-                      Color(0xFF10B981),
-                      Color(0xFF059669),
-                    ]),
-                    title: const Text('应用更新'),
-                    subtitle: Text(state.updates.status),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        settings: const RouteSettings(name: 'updates'),
-                        builder: (_) => UpdatePage(updates: state.updates),
-                      ),
-                    ),
-                  ),
-                ),
               ], dividerIndent: 58),
               group('外观', [
                 Padding(
@@ -1263,6 +1243,42 @@ class SettingsPage extends StatelessWidget {
                   subtitle: const Text('放大文字和按钮'),
                 ),
               ]),
+              ListenableBuilder(
+                listenable: state.updates,
+                builder: (context, _) {
+                  final updates = state.updates;
+                  return group('关于', [
+                    ListTile(
+                      title: const Text('当前版本'),
+                      subtitle: Text(
+                        updates.currentVersion ??
+                            (updates.checking ? '读取中…' : '暂不可用'),
+                      ),
+                    ),
+                    ListTile(
+                      title: const Text('检查更新'),
+                      subtitle: updates.checkStatus == null
+                          ? null
+                          : Semantics(
+                              liveRegion: true,
+                              child: Text(updates.checkStatus!),
+                            ),
+                      trailing: updates.checking
+                          ? const SizedBox.square(
+                              dimension: 20,
+                              child: CircularProgressIndicator(
+                                semanticsLabel: '正在检查更新',
+                                strokeWidth: 2,
+                              ),
+                            )
+                          : const Icon(Icons.system_update_rounded),
+                      onTap: updates.enabled && !updates.busy
+                          ? () => updates.check(manual: true)
+                          : null,
+                    ),
+                  ]);
+                },
+              ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 child: Text(

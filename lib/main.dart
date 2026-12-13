@@ -1,4 +1,4 @@
-import 'features/updates/update_page.dart';
+import 'dart:async';
 
 import 'package:fluid_glass/fluid_glass.dart' show FluidGlass;
 import 'package:flutter/foundation.dart';
@@ -14,6 +14,7 @@ import 'core/app_state.dart';
 import 'core/local_store.dart';
 import 'features/library/widgets.dart';
 import 'features/player/player_page.dart';
+import 'features/updates/update_dialog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -72,26 +73,89 @@ class SingVerseApp extends StatefulWidget {
   State<SingVerseApp> createState() => _SingVerseAppState();
 }
 
-class _SingVerseAppState extends State<SingVerseApp> {
+class _SingVerseAppState extends State<SingVerseApp>
+    with WidgetsBindingObserver {
   final navigator = GlobalKey<NavigatorState>();
   final pages = PageTracker();
   int stageRequest = 0;
+  bool _updatePromptScheduled = false, _updateDialogOpen = false;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.state.addListener(openRequestedStage);
+    widget.state.addListener(_scheduleUpdatePrompt);
+    widget.state.updates.addListener(_scheduleUpdatePrompt);
+    pages.current.addListener(_scheduleUpdatePrompt);
+    pages.modalOpen.addListener(_scheduleUpdatePrompt);
     openRequestedStage();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(widget.state.updates.checkOnStartup());
+    });
+  }
+
+  bool get _canPromptForUpdate {
+    final state = widget.state;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return mounted &&
+        state.updates.promptPending &&
+        !state.updates.busy &&
+        !_updateDialogOpen &&
+        (lifecycle == null || lifecycle == AppLifecycleState.resumed) &&
+        !state.taking &&
+        !const {'TESTING', 'RENDERING'}.contains(state.singingPhase) &&
+        !const {
+          'player',
+          'review',
+          'tv',
+          'scan',
+        }.contains(pages.current.value) &&
+        pages.popups.isEmpty;
+  }
+
+  void _scheduleUpdatePrompt() {
+    if (_updatePromptScheduled || !_canPromptForUpdate) return;
+    _updatePromptScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      _updatePromptScheduled = false;
+      if (!_canPromptForUpdate) return;
+      final context = navigator.currentContext;
+      final updates = widget.state.updates;
+      final release = updates.release;
+      if (context == null || release == null) return;
+      updates.consumePrompt();
+      _updateDialogOpen = true;
+      try {
+        await showUpdateDialog(context, updates, release);
+      } finally {
+        _updateDialogOpen = false;
+        if (mounted) {
+          openRequestedStage();
+          _scheduleUpdatePrompt();
+        }
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _scheduleUpdatePrompt();
   }
 
   void openRequestedStage() {
-    if (widget.state.stageRequests == stageRequest) return;
-    stageRequest = widget.state.stageRequests;
+    if (_updateDialogOpen || widget.state.stageRequests == stageRequest) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _updateDialogOpen ||
+          widget.state.stageRequests == stageRequest) {
+        return;
+      }
+      stageRequest = widget.state.stageRequests;
       final page = pages.current.value;
       final recordingBehindReview = page == 'review' && widget.state.taking;
-      if (mounted &&
-          page != 'player' &&
-          (page != 'review' || recordingBehindReview)) {
+      if (page != 'player' && (page != 'review' || recordingBehindReview)) {
         navigator.currentState?.push(
           playerStageRoute<void>(
             settings: const RouteSettings(name: 'player'),
@@ -104,13 +168,18 @@ class _SingVerseAppState extends State<SingVerseApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.state.removeListener(openRequestedStage);
+    widget.state.removeListener(_scheduleUpdatePrompt);
+    widget.state.updates.removeListener(_scheduleUpdatePrompt);
+    pages.current.removeListener(_scheduleUpdatePrompt);
+    pages.modalOpen.removeListener(_scheduleUpdatePrompt);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([widget.state, widget.state.updates]),
+    listenable: widget.state,
     builder: (context, _) {
       final state = widget.state;
       final compact = MediaQuery.sizeOf(context).width < 375;
@@ -217,107 +286,9 @@ class _SingVerseAppState extends State<SingVerseApp> {
                                           ? null
                                           : rootEnvBackdrop,
                                       content: null,
-                                      child: Column(
-                                        children: [
-                                          if (state.updates.prompt &&
-                                              !state.taking &&
-                                              state.singingPhase !=
-                                                  'RENDERING' &&
-                                              ![
-                                                'player',
-                                                'review',
-                                                'tv',
-                                                'scan',
-                                                'updates',
-                                              ].contains(page))
-                                            Material(
-                                              color: Colors.transparent,
-                                              child: SafeArea(
-                                                bottom: false,
-                                                child: Padding(
-                                                  padding:
-                                                      const EdgeInsets.fromLTRB(
-                                                        12,
-                                                        6,
-                                                        12,
-                                                        4,
-                                                      ),
-                                                  child: GlassSurface(
-                                                    radius: 20,
-                                                    material: GlassMaterialSpec
-                                                        .standard,
-                                                    child: Padding(
-                                                      padding:
-                                                          const EdgeInsets.symmetric(
-                                                            horizontal: 14,
-                                                            vertical: 8,
-                                                          ),
-                                                      child: Column(
-                                                        crossAxisAlignment:
-                                                            CrossAxisAlignment
-                                                                .stretch,
-                                                        children: [
-                                                          Text(
-                                                            '手机有新版本 ${state.updates.release!['versionName']}',
-                                                          ),
-                                                          Wrap(
-                                                            spacing: 8,
-                                                            children: [
-                                                              TextButton(
-                                                                onPressed: () => navigator.currentState?.push(
-                                                                  MaterialPageRoute<
-                                                                    void
-                                                                  >(
-                                                                    settings:
-                                                                        const RouteSettings(
-                                                                          name: 'updates',
-                                                                        ),
-                                                                    builder: (_) =>
-                                                                        UpdatePage(
-                                                                          updates:
-                                                                              state.updates,
-                                                                        ),
-                                                                  ),
-                                                                ),
-                                                                child:
-                                                                    const Text(
-                                                                      '查看更新',
-                                                                    ),
-                                                              ),
-                                                              TextButton(
-                                                                onPressed: state
-                                                                    .updates
-                                                                    .skip,
-                                                                child:
-                                                                    const Text(
-                                                                      '跳过此版本',
-                                                                    ),
-                                                              ),
-                                                              TextButton(
-                                                                onPressed: state
-                                                                    .updates
-                                                                    .later,
-                                                                child:
-                                                                    const Text(
-                                                                      '稍后',
-                                                                    ),
-                                                              ),
-                                                            ],
-                                                          ),
-                                                        ],
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                          Expanded(
-                                            child: MediaQuery(
-                                              data: routeMedia,
-                                              child: child!,
-                                            ),
-                                          ),
-                                        ],
+                                      child: MediaQuery(
+                                        data: routeMedia,
+                                        child: child!,
                                       ),
                                     ),
                                   ],

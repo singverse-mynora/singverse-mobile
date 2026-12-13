@@ -48,13 +48,17 @@ make build
 
 ## 应用内更新
 
-每次恢复或成功连接家庭 NAS 后异步检查一次（包括重新连接同一 NAS），之后仅在应用前台且距离上次检查满 24 小时再查。登录会话刷新不重复触发连接检查。“设置 → 应用更新”可随时手动检查。扫码 H5 的临时电视会话不作为更新来源。网络失败、未发布包或无新版本都不影响曲库和播放。
+应用启动后向 ShipHub 静默检查一次，网络失败时不打扰用户。「设置 → 关于」显示已安装版本，可手动选择「检查更新」。客户端以 `singverse-mobile` 查询默认服务 `https://shiphub.zabox.top` 的 Android `stable` 渠道，将设备首选 ABI 映射为 `arm64`、`x86` 或 `universal`。本地 Android 模拟器可使用以下方式连接测试服务。
 
-安装包由已连接 NAS 的公开同源接口 `GET /api/v1/client-releases/mobile` 和固定 `/api/v1/client-releases/mobile/apk` 提供。客户端只比较递增 versionCode；“跳过此版本”按 NAS 根地址和版本持久保存，手动检查仍可更新，新版本重新提醒。“稍后”只关闭本次提醒。
+```sh
+flutter run --dart-define=SHIPHUB_BASE_URL=http://10.0.2.2:8080
+```
 
-下载使用独立原生流式文件、进度、取消及重试；切换或断开 NAS 使旧任务失效。下载后校验大小、SHA-256、包名、版本名/码、minSdk、处理器架构和与已安装应用一致的证书。校验失败删除临时包。安装包最多 256 MiB，只共享更新缓存目录，不申请整盘存储权限。
+有更新时，弹窗显示版本号和更新说明。可选更新可稍后处理，或按更新源和版本跳过提示。ShipHub 标记 `force_update` 的更新会覆盖跳过状态，弹窗无法通过返回键或点按遮罩关闭。
 
-每次用户确认安装或从安装来源权限页返回，都在后台重新流式核对缓存包的大小和 SHA-256，再复核包信息、连接代际和忙闲状态，通过后打开 Android 系统确认；Android 8+ 首次需允许本应用安装，返回后继续。录音、倒数、混音、麦克风试音和作品导出期间延后安装。覆盖更新保留本机作品、练唱历史和会话；共享收藏保存在 NAS。debug 与正式签名不同，不能互相覆盖。首次正式安装应由发行方安排，不能承诺旧 debug 包直接无损转正式包。
+下载支持经 HTTP 302 跳转到对象存储，显示进度并支持取消或重试。安装包最多 256 MiB。客户端流式写入应用私有缓存，校验大小和 SHA-256 通过后才交给 Android 安装桥，校验失败会删除临时文件。
+
+安装前会重新校验文件并核对包名、版本、minSdk、处理器架构和签名。Android 8+ 首次安装时需授权本应用安装未知来源应用，返回后继续打开系统安装器。录音、倒数、混音、麦克风试音和作品导出期间延后安装。只有使用相同签名且版本码递增的 APK 才能覆盖安装。
 
 ## 正式发行
 
@@ -68,7 +72,7 @@ SINGVERSE_VERSION=0.0.2 make release
 
 `release.json` 使用 schemaVersion=2，公共字段包含 platform、versionCode/versionName、packageName、minSdk、certificateSha256、notes；variants 每项记录 abi、fileName、size、sha256。三个 APK 必须全部存在且各自只包含一个正确 ABI，版本和签名一致。元数据来自真实 APK 的 aapt/apksigner 结果，证书摘要为小写 64 位十六进制。历史 schemaVersion=1 清单仍用于签名连续性检查；同标签重试逐一比较全部架构文件。更新说明默认读取 `RELEASE_NOTES`，CI 使用 GitHub Release 正文；可用 `scripts/prepare-release.py --notes <文本文件>` 覆盖。说明最多 16000 UTF-8 字节。
 
-应用内检查更新和下载通过 `X-SingVerse-ABI` 告知 NAS 设备架构；下载继续固定在当前 NAS 的 `/api/v1/client-releases/mobile/apk`，并固定使用已核对的清单架构。NAS 下载页提供各架构选择。需要同步更新 Go 镜像和下载页；新客户端继续支持旧 NAS 的通用包。旧客户端没有架构请求头，默认获取 ARM64，不支持该架构时先从下载页安装匹配架构的新版本。
+应用内更新从 ShipHub 获取安装包。ShipHub 的 `x86` 资源对应本项目的 `x86_64` APK。GitHub Release 资产和 NAS 下载页仍可用于首次安装及旧版客户端更新。
 
 GitHub Actions 仅在正式 GitHub Release（如 `v0.0.2`）发布后构建和上传资产；排除 draft/prerelease，普通 push/PR 不触发。工作流不运行测试、格式检查或静态分析，只保留发布版本、APK 签名和已有资产保护。仓库 Secrets：`MOBILE_KEYSTORE_BASE64`、`MOBILE_STORE_PASSWORD`、`MOBILE_KEY_ALIAS`、`MOBILE_KEY_PASSWORD`。签名文件仅暂存在 runner 临时目录并清理。发布前排除当前 tag、比较上一正式版本的元数据，拒绝版本不递增、缺失/损坏元数据或签名证书变化。无历史正式版本才允许首次发布。重试逐字节比对已上传资产，相同文件复用，仅上传缺失文件；不同内容失败，标签不可重用。管理平台镜像构建会下载并锁定正式 Release 中的 APK，用户从 NAS 下载，无需运行时访问 GitHub。
 
@@ -78,7 +82,7 @@ GitHub Actions 仅在正式 GitHub Release（如 `v0.0.2`）发布后构建和�
 
 CI 固定使用 Ubuntu 24.04，保留 Android SDK/JDK，复用 Flutter 与 Gradle 依赖缓存。runner 中限制 Gradle 堆为 3 GiB、Kotlin daemon 堆为 1 GiB、并行 worker 为 2，不改变本地 Gradle 配置。GitHub Actions 缓存受 tag 访问范围限制，主要帮助同一 Release 的重跑，不保证不同版本之间命中。
 
-`lib/app` 提供标准/长辈布局、主题和迷你播放器，`lib/core` 管理 NAS、个人索引和更新状态，`features` 提供曲库、舞台、作品、电视及更新界面。Android 原生 `NasTransport` 管理加密 Cookie，`PlaybackService` 和 `KaraokeEngine` 提供 Media3 播放、AudioRecord、混音与作品导出；更新使用独立 `MobileUpdater`。平台唱录契约见 [mobile-karaoke](contracts/mobile-karaoke.md)。
+`lib/app` 提供标准/长辈布局、主题和迷你播放器，`lib/core` 管理 NAS、个人索引和更新状态，`features` 提供曲库、舞台、作品、电视及更新界面。Android 原生 `NasTransport` 管理加密 Cookie，`PlaybackService` 和 `KaraokeEngine` 提供 Media3 播放、AudioRecord、混音与作品导出。`lib/services/app_updater.dart` 负责 ShipHub 检查与下载，Android `UpdateInstaller` 负责安装桥。平台唱录契约见 [mobile-karaoke](contracts/mobile-karaoke.md)。
 
 「常唱 → NAS 共享收藏」与后台「曲库 → 收藏」、电视收藏共用服务端数据。按钮提交明确的目标状态，收到 NAS 成功响应后才改变收藏状态；分页读取完整且修订一致的集合。页面进入、应用回到前台、写入后及前台约 30 秒重新读取；切 NAS、退出或登录失效清空旧集合，丢弃迟到响应。读取失败保留上次成功内容并标明，缺失歌曲可取消且不能播放。不读取、导入或上传旧 SQLite 收藏，也不持久化新收藏或建立离线写队列；同表练唱历史及录音作品保留。详见 [共享收藏契约](contracts/favorites.md)。
 

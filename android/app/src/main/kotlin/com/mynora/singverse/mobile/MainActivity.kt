@@ -39,8 +39,7 @@ class MainActivity : FlutterActivity() {
     private val updateWorker = Executors.newSingleThreadExecutor()
     private val pairingWorker = Executors.newSingleThreadExecutor()
     private var tvPairing: TvPairingClient? = null
-    private var updateEvents: EventChannel.EventSink? = null
-    private var updater: MobileUpdater? = null
+    private var updateInstaller: UpdateInstaller? = null
     private var discovery: NasDiscovery? = null
     private var discoveryEvents: EventChannel.EventSink? = null
     private fun withPlayer(result: MethodChannel.Result, block: (PlaybackService) -> Unit) {
@@ -133,33 +132,35 @@ class MainActivity : FlutterActivity() {
                 } catch (_: Exception) { main.post { result.error("vault", "无法读写手机上的已保存登录，请重试", null) } }
             }
         }
-        val updates = MobileUpdater(this, transport, updateWorker, busy = {
+        val updates = UpdateInstaller(this, updateWorker, busy = {
             updateBlocked(PlaybackService.current?.karaoke?.phase.orEmpty(),
                 PlaybackService.current?.snapshot()?.get("countdown") as? Int ?: 0, exportResult != null || exportInProgress)
-        }, emit = { value -> main.post { updateEvents?.success(value) } })
-        updater = updates
-        EventChannel(engine.dartExecutor.binaryMessenger, "singverse/update-events").setStreamHandler(object : EventChannel.StreamHandler {
-            override fun onListen(arguments: Any?, sink: EventChannel.EventSink) { updateEvents = sink }
-            override fun onCancel(arguments: Any?) { updateEvents = null }
         })
+        updateInstaller = updates
         MethodChannel(engine.dartExecutor.binaryMessenger, "singverse/updates").setMethodCallHandler { call, result ->
             when (call.method) {
-                "cancel" -> { updates.cancel(); result.success(null) }
-                "install" -> updates.install { outcome ->
-                    outcome.onSuccess { result.success(it) }.onFailure { result.error("update", it.message, null) }
-                }
-                "info", "download" -> {
-                    val reservation = if (call.method == "download") updates.reserveDownload() else null
-                    updateWorker.execute {
-                        try {
-                            val value: Any? = if (call.method == "info") updates.info() else {
-                                updates.download(JSONObject(call.arguments as Map<*, *>), requireNotNull(reservation))
-                                null
+                "install" -> {
+                    val path = call.argument<String>("path")
+                    val version = call.argument<String>("version")
+                    val size = call.argument<Number>("size")
+                    val sha256 = call.argument<String>("sha256")
+                    if (path == null || version == null || size == null || sha256 == null) {
+                        result.error("invalid-apk", "安装包信息无效，请重新下载", null)
+                    } else {
+                        updates.install(path, version, size.toLong(), sha256) { outcome ->
+                            outcome.onSuccess { result.success(it) }.onFailure {
+                                result.error(if (it is UpdateInstaller.InvalidApk) "invalid-apk" else "update",
+                                    it.message ?: "无法打开系统安装程序，请重试", null)
                             }
-                            main.post { result.success(value) }
-                        } catch (e: Exception) {
-                            main.post { result.error("update", e.message ?: "更新失败，请重试", null) }
                         }
+                    }
+                }
+                "info" -> updateWorker.execute {
+                    try {
+                        val value = updates.info()
+                        main.post { result.success(value) }
+                    } catch (_: Exception) {
+                        main.post { result.error("update", "无法读取当前应用版本", null) }
                     }
                 }
                 else -> result.notImplemented()
@@ -168,11 +169,7 @@ class MainActivity : FlutterActivity() {
         MethodChannel(engine.dartExecutor.binaryMessenger, "singverse/nas").setMethodCallHandler { call, result ->
             if (call.method in listOf("configure", "forget") || call.method == "request" && call.argument<String>("path") == "/api/v1/auth/logout") pairing.cancel()
             val artworkSession = if (call.method == "artwork") transport.artworkSession() else null
-            val executor = when {
-                call.method == "bytes" || call.method == "artwork" -> artworkWorker
-                call.method == "request" && call.argument<String>("path") == "/api/v1/client-releases/mobile" -> updateWorker
-                else -> worker
-            }
+            val executor = if (call.method == "bytes" || call.method == "artwork") artworkWorker else worker
             try { executor.execute {
                 try {
                     if (call.method in listOf("configure", "forget") || call.method == "request" &&
@@ -294,7 +291,7 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Activity result API is retained for the platform bridge")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 7405) updater?.resumeInstallation()
+        if (requestCode == UpdateInstaller.PERMISSION_REQUEST) updateInstaller?.resumeInstallation()
         if (requestCode == 7403) {
             val result = exportResult ?: return; exportResult = null
             val uri = data?.data
@@ -315,7 +312,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         events = null; PlaybackService.listener = null
         discoveryEvents = null; discovery?.stop(); discovery = null
-        updateEvents = null; updater?.cancel(); updateWorker.shutdownNow()
+        updateInstaller?.close(); updateWorker.shutdownNow()
         tvPairing?.cancel(); tvPairing = null; pairingWorker.shutdown()
         worker.shutdown(); artworkWorker.shutdownNow(); exportWorker.shutdown(); super.onDestroy()
     }
